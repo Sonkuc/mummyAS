@@ -5,3 +5,4 @@ SQLAlchemy==2.0.44
 pydantic==2.12.5
 psycopg2-binary==2.9.12
 python-dotenv==1.2.1
+slowapi==0.1.9
