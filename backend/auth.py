@@ -80,3 +80,10 @@ def get_current_user_id(authorization: Optional[str] = Header(None)) -> str:
                 _cache.pop(k, None)
         _cache[token] = (user_id, now + CACHE_TTL_SECONDS)
     return user_id
+
+
+def forget_user(user_id: str) -> None:
+    """Zahodí ověřené tokeny uživatele (po smazání účtu už nesmí platit)."""
+    with _cache_lock:
+        for token in [t for t, (uid, _) in _cache.items() if uid == user_id]:
+            _cache.pop(token, None)

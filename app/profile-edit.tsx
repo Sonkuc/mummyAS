@@ -104,7 +104,7 @@ export default function ProfileEdit() {
   try {
     if (!user) return;
 
-    // A. Smazání z backendu (SQLite)
+    // A. Smazání dat i přihlašovacího účtu na serveru
     await api.deleteUserProfile(user.id);
     console.log("Backend smazán");
 

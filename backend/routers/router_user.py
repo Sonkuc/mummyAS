@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlmodel import Session
-from ..auth import get_current_user_id
+from ..auth import forget_user, get_current_user_id
 from ..db import get_session
 from ..models import UserProfileCreate, UserProfileUpdate
 from ..crud import crud_user as cu # Importujeme náš CRUD
@@ -55,12 +55,10 @@ def delete_profile(
     session: Session = Depends(get_session),
     x_user_id: str = Depends(get_current_user_id)
 ):
-    """Smaže profil uživatele."""
+    """Smaže celý účet uživatele: data i přihlášení."""
     if user_id != x_user_id:
         raise HTTPException(status_code=403, detail="Můžete smazat pouze svůj vlastní profil")
 
-    success = cu.delete_user_profile(session, user_id)
-    if not success:
-        raise HTTPException(status_code=404, detail="Profil nenalezen")
-    
+    cu.delete_user_account(session, user_id)
+    forget_user(user_id)
     return {"status": "deleted", "user_id": user_id}
