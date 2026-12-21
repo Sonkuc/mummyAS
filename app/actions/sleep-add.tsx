@@ -136,7 +136,7 @@ export default function SleepAdd() {
       // 2. Příprava dat pro backend 
       const sleepSyncDay: SleepSyncDay = records.map(({ label, child_id, ...rest }) => ({
         id: rest.id || (uuid.v4() as string),
-        date: rest.date,
+        date: newDate, // datum šlo změnit i po přidání časů
         time: rest.time,
         state: rest.state
       }));

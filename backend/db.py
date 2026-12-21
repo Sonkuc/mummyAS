@@ -4,7 +4,12 @@ from sqlmodel import SQLModel, Session, create_engine
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 DATABASE_URL = os.environ["DATABASE_URL"]
-engine = create_engine(DATABASE_URL, echo=False)
+engine = create_engine(
+    DATABASE_URL,
+    echo=False,
+    pool_pre_ping=True,  # ověří spojení před použitím (Supabase nečinná spojení zavírá)
+    pool_recycle=300,
+)
 
 def init_db():
     # Vytvoří tabulky, pokud neexistují

@@ -50,7 +50,7 @@ def list_food(
     verify_child_ownership(session, child_id, x_user_id)
     return cfood.get_food_for_child(session, child_id, date, category)
 
-@router.delete("/children/{child_id}/food/name/{food_name}")
+@router.delete("/children/{child_id}/food/name/{food_name:path}")
 def delete_food_by_name(
     child_id: str, 
     food_name: str, 

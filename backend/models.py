@@ -29,6 +29,16 @@ class UserProfile(UserProfileBase, table=True):
         }
     )
 
+class UserProfileCreate(SQLModel):
+    """Data z frontendu po přihlášení. Bez `gender` se uložená role nemění."""
+    id: str
+    email: str
+    gender: Optional[str] = None
+
+class UserProfileUpdate(SQLModel):
+    email: Optional[str] = None
+    gender: Optional[str] = None
+
 class UserProfileRead(UserProfileBase):
     created_at: datetime
 

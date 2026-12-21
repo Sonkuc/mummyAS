@@ -5,26 +5,23 @@ import { Pressable, StyleSheet } from "react-native";
 
 type BackButtonProps = {
   targetPath?: string;
-  onPress?: () => void;
+  /** Provede se před návratem. Když vrátí false, zůstane se na obrazovce. */
+  onPress?: () => void | Promise<void | boolean>;
 };
 
 export default function BackButton({ targetPath, onPress }: BackButtonProps) {
   const router = useRouter();
 
   const handlePress = async () => {
-    if (onPress) {
-      await onPress();
-      if (typeof targetPath === "string") {
-        router.push(targetPath as Href);
-      } else {
-        router.back();
-      }
+    if (onPress && (await onPress()) === false) return;
+
+    if (typeof targetPath === "string") {
+      // Vrátí se na už otevřenou obrazovku (push by ji pokaždé otevřel znovu navrch)
+      router.dismissTo(targetPath as Href);
+    } else if (router.canGoBack()) {
+      router.back();
     } else {
-      if (typeof targetPath === "string") {
-        router.push(targetPath as Href);
-      } else {
-        router.back();
-      }
+      router.replace("/home"); // po obnovení stránky není kam se vracet
     }
   };
 

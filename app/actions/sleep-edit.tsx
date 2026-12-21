@@ -10,7 +10,7 @@ import TimeSelector from "@/components/TimeSelector";
 import Title from "@/components/Title";
 import { COLORS } from "@/constants/MyColors";
 import { useChild } from "@/contexts/ChildContext";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import uuid from 'react-native-uuid';
@@ -28,7 +28,6 @@ const renumberSleeps = (records: SleepRecord[]): DisplaySleepRecord[] => {
 
 export default function SleepEdit() {
   const { date } = useLocalSearchParams<{ date: string }>();
-  const router = useRouter();
   const { selectedChildId, selectedChild, updateSleepDayRecord } = useChild();
 
   const [records, setRecords] = useState<DisplaySleepRecord[]>([]);
@@ -48,7 +47,8 @@ export default function SleepEdit() {
           child_id: r.child_id,
           date: r.date,
           time: r.time,
-          state: r.state as "awake" | "sleep"
+          state: r.state as "awake" | "sleep",
+          note: r.note,
         }))
         .sort((a, b) => a.time.localeCompare(b.time));
 
@@ -64,7 +64,7 @@ export default function SleepEdit() {
 
       isInitialized.current = true;
     }
-  }, [selectedChild?.id, date]);
+  }, [selectedChild?.sleepRecords, date]);
 
   // Úprava času
   const updateTime = (index: number, newTimeValue: string) => {
@@ -122,7 +122,8 @@ export default function SleepEdit() {
 
   // Uložení změn (Bulk update)
   const saveChanges = async () => {
-    if (!selectedChildId || !date) return;
+    // Dokud se den nenačetl, nic neukládat – prázdný seznam by ho na serveru smazal
+    if (!selectedChildId || !date || !isInitialized.current) return;
 
     // Příprava čistých dat (odstraníme label, aby odpovídal SleepSyncDay)
     const sleepSyncDay: SleepSyncDay = records.map((r) => ({
@@ -130,20 +131,17 @@ export default function SleepEdit() {
       date: date,
       time: normalizeTime(r.time) || r.time,
       state: r.state,
+      note: r.note,
     }));
 
     try {
       // Použití nové metody z kontextu (zajistí lokální update i offline frontu)
       await updateSleepDayRecord(selectedChildId, date, sleepSyncDay);
 
-      if (router.canGoBack()) {
-        router.back();
-      } else {
-        router.replace("/actions/breastfeeding");
-      }
     } catch (error) {
       console.error("Kritická chyba při ukládání kojení:", error);
       showAlert("Chyba", "Nepodařilo se uložit data.");
+      return false;
     }
   };
 

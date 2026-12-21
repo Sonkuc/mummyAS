@@ -17,13 +17,12 @@ export default function AuthCallback() {
         return;
       }
 
-      if (session) {
-        router.replace("/home");
-      }
+      // Bez session (např. prošlý odkaz) zpět na přihlášení, jinak by se jen točilo kolečko
+      router.replace(session ? "/home" : "/auth/login");
     };
 
     finishLogin();
-  }, []);
+  }, [router]);
 
   return (
     <View

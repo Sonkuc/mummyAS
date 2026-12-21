@@ -85,5 +85,5 @@ def delete_milestone(
     if not milestone or milestone.child_id != child_id:
         raise HTTPException(status_code=404, detail="Milestone not found")
         
-    cm.delete_milestone(session, milestone_id)
+    cm.delete_milestone(session, milestone)
     return {"status": "deleted", "milestone_id": milestone_id}

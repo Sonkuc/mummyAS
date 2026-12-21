@@ -6,7 +6,7 @@ import BackButton from "./BackButton";
 type CustomHeaderProps = {
   children?: React.ReactNode;
   backTargetPath?: string;
-  onPress?: () => void;
+  onPress?: () => void | Promise<void | boolean>;
 };
 
 export default function CustomHeader({ children, backTargetPath, onPress  }: CustomHeaderProps) {

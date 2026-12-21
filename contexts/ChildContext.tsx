@@ -1,7 +1,7 @@
 import * as api from "@/components/storage/api";
 import { BASE_URL } from "@/components/storage/api";
 import * as utils from "@/components/storage/context/syncService";
-import { BreastfeedingSyncDay, Child, ChildUpdate, DiaryCreate, DiaryUpdate, FoodRecord, Milestone, SleepSyncDay, WeightHeight, Word } from "@/components/storage/interfaces";
+import { BreastfeedingSyncDay, Child, DiaryCreate, DiaryUpdate, FoodRecord, Milestone, SleepSyncDay, WeightHeight } from "@/components/storage/interfaces";
 import { useAuth } from "@/contexts/AuthContext";
 import { createDemoChildren } from "@/lib/demoData";
 import { isGuestMode } from "@/lib/guest";
@@ -48,17 +48,58 @@ function timerFromLatest<S extends string>(records: { date: string; time: string
   return { mode: latest.state, start: new Date(`${latest.date}T${latest.time}:00`).toISOString() };
 }
 
+/**
+ * Časovač po úpravě záznamů. Pokud se nejnovější záznam nezměnil (např. jen poznámka
+ * nebo starší den), časovač zůstane, jak je – i když ho uživatel předtím vynuloval.
+ */
+function timerAfterEdit<S extends string>(
+  before: { date: string; time: string; state: S }[],
+  after: { date: string; time: string; state: S }[],
+  current: { mode: S; start: string } | null | undefined
+) {
+  const previous = timerFromLatest(before);
+  const next = timerFromLatest(after);
+  if (previous?.mode === next?.mode && previous?.start === next?.start) return current ?? null;
+  return next;
+}
+
+const sameItems = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const byDate = <T extends { date: string }>(records: T[] | undefined, date: string) =>
+  (records || []).filter(r => r.date === date);
+
 export const ChildProvider = ({ children }: { children: React.ReactNode }) => {
-  const { session, user, isGuest } = useAuth();
+  const { session, user, isGuest, isLoading: isAuthLoading } = useAuth();
+  const userId = user?.id;
+  const userIdRef = useRef(userId);
+  useEffect(() => { userIdRef.current = userId; }, [userId]);
   const [allChildren, setAllChildren] = useState<Child[]>([]);
   const [selectedChildId, setSelectedChildIdState] = useState<string | null>(null);
-  const syncInProgress = useRef(false);
   const [isDataLoaded, setIsDataLoaded] = useState(false);
 
-  const allChildrenRef = useRef<Child[]>([]);
-  useEffect(() => {
-    allChildrenRef.current = allChildren;
-  }, [allChildren]);
+  // Vždy aktuální seznam dětí. Úpravy vycházejí z něj, ne ze stavu v době vykreslení,
+  // takže se dvě rychlé změny po sobě navzájem nepřepíšou.
+  const childrenRef = useRef<Child[]>([]);
+  const applyChildren = useCallback((update: (list: Child[]) => Child[]) => {
+    childrenRef.current = update(childrenRef.current);
+    setAllChildren(childrenRef.current);
+  }, []);
+
+  // Požadavky na server jdou jeden po druhém, aby starší změna nepřepsala novější.
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = queueRef.current.then(task, task);
+    queueRef.current = run.catch(() => {});
+    return run;
+  }, []);
+
+  // Zvyšuje se s každou změnou dat – pozná se tak, že data načtená ze serveru už jsou stará
+  const versionRef = useRef(0);
+  // Dočasné ID záznamu (local-…) -> ID přidělené serverem
+  const idMapRef = useRef<Record<string, string>>({});
+  const serverId = (id: string) => idMapRef.current[id] ?? id;
+  const localCounter = useRef(0);
+  const newLocalId = () => `local-${Date.now()}-${++localCounter.current}`;
 
   // Zkušební režim: ukázková data se nahrají jen jednou při vstupu do režimu
   const guestSeeded = useRef(false);
@@ -67,144 +108,107 @@ export const ChildProvider = ({ children }: { children: React.ReactNode }) => {
       if (guestSeeded.current) return;
       guestSeeded.current = true;
       // Zkušební režim: ukázková data jen v paměti
-      setAllChildren(createDemoChildren());
+      applyChildren(() => createDemoChildren());
       setSelectedChildIdState(null);
       setIsDataLoaded(true);
       return;
     }
     guestSeeded.current = false;
-    if (!session) {
-      setAllChildren([]);
+    // Než se zjistí, jestli je uživatel přihlášený, nic nemazat (jinak by se
+    // po každém obnovení stránky ztratilo vybrané dítě)
+    if (!session && !isAuthLoading) {
+      applyChildren(() => []);
       setSelectedChildIdState(null);
       AsyncStorage.removeItem("selectedChildId");
     }
-  }, [session, isGuest]);
+  }, [session, isGuest, isAuthLoading, applyChildren]);
 
   const selectedChild = useMemo(() => {
     return allChildren.find(c => c.id === selectedChildId) || null;
   }, [allChildren, selectedChildId]);
 
-  // Pomocník pro zápis do cache
-  const updateLocalCache = async (newList: Child[]) => {
+  const saveCache = useCallback(async () => {
     if (isGuestMode()) return; // zkušební režim: nic neukládat
-    await AsyncStorage.setItem("children", JSON.stringify(newList));
-  };
-
-  const processAllDeletions = useCallback(async (userId: string) => {
-    // Spustí všechny fronty smazání paralelně
-    await Promise.all([
-      utils.processDeletionQueue("pending_child_deletions", (id) => 
-        api.deleteChild(id, userId)
-      ),
-      utils.processDeletionQueue("pending_milestone_deletions", (i) => 
-        api.deleteMilestone(i.childId, i.milId, userId)
-      ),
-      utils.processDeletionQueue("pending_word_deletions", (i) => 
-        api.deleteWord(i.childId, i.wordId, userId)
-      ),
-      utils.processDeletionQueue("pending_diary_deletions", (i) => 
-        api.deleteDiaryEntry(i.childId, userId, i.diaryId)
-      ),
-      utils.processDeletionQueue("pending_food_deletions", (i) => 
-        api.deleteFoodRecord(i.childId, i.foodLabel, userId)
-      ),
-      utils.processDeletionQueue("pending_bf_day_deletions", (i) => 
-        api.updateBreastfeedingDay(i.childId, i.date, [], userId)
-      ),
-      utils.processDeletionQueue("pending_sleep_day_deletions", (i) => 
-        api.updateSleepDay(i.childId, i.date, [], userId)
-      ),
-    ]);
+    try {
+      await AsyncStorage.setItem("children", JSON.stringify(childrenRef.current));
+    } catch (err) {
+      // Např. plné úložiště prohlížeče – změna se i tak musí odeslat na server
+      console.warn("Nepodařilo se uložit data do zařízení:", err);
+    }
   }, []);
 
-  const syncOfflineData = useCallback(async (userId?: string) => {
-    if (syncInProgress.current) return [];
-    const currentUserId = userId || user?.id;
-    if (!currentUserId) return [];
+  const findChild = (childId: string) => childrenRef.current.find(c => c.id === childId);
 
-    syncInProgress.current = true;
+  /** Upraví dítě v aplikaci, v cache i v případné frontě neodeslaných změn. */
+  const patchChild = useCallback(async (childId: string, patch: (child: Child) => Child) => {
+    versionRef.current++;
+    applyChildren(list => list.map(c => (c.id === childId ? patch(c) : c)));
+    await saveCache();
+    const child = findChild(childId);
+    if (child) await utils.refreshPending(child);
+  }, [applyChildren, saveCache]);
 
-    try {
+  /** Odešle změnu na server. Když to nejde, zařadí uvedené části dítěte do fronty. */
+  const send = useCallback((childId: string, dirtyKeys: () => utils.DirtyKey[], request: () => Promise<void>) => {
+    if (isGuestMode()) return Promise.resolve();
+    return enqueue(async () => {
       try {
-        // Můžeš použít dedikovaný endpoint (např. /health nebo /profiles) s malým timeoutem
-        // Pokud tento fetch selže, víme, že jsme offline a rovnou končíme.
-        await fetch(`${BASE_URL}/profiles`, { method: 'HEAD' });
-      } catch (netErr) {
-        console.log("ℹ️ [SYNC] Backend je nedostupný, synchronizace odložena.");
-        return []; // Tímto vyskočíme a nespustíme žádné cykly ani processAllDeletions
+        await request();
+      } catch (err) {
+        console.log("[OFFLINE] Změna čeká na odeslání:", err);
+        const child = findChild(childId);
+        if (child) await utils.markDirty(child, dirtyKeys());
+      } finally {
+        versionRef.current++;
       }
-      const offlineData = await AsyncStorage.getItem("pending_child_updates");
-      
-      if (!offlineData) {
-        await processAllDeletions(currentUserId);
-        return [];
+    });
+  }, [enqueue]);
+
+  /** Smaže záznam na serveru; když to nejde, zařadí ho do fronty mazání. */
+  const deleteOnServer = useCallback((queue: string, item: () => any, request: () => Promise<unknown>) =>
+    enqueue(async () => {
+      try {
+        await request();
+      } catch (err) {
+        if (!(err instanceof api.ApiError && err.status === 404)) await utils.addToDeletionQueue(queue, item());
+      } finally {
+        versionRef.current++;
       }
+    }), [enqueue]);
 
-      const pendingUpdates: Record<string, Child> = JSON.parse(offlineData);
-      const syncedIds: string[] = [];
+  /** Server přidělil záznamu ID – nahradí jím to dočasné. */
+  const adoptServerId = useCallback(async (childId: string, field: utils.RecordField, localId: string, record: any) => {
+    idMapRef.current[localId] = record.id;
+    await patchChild(childId, child => ({
+      ...child,
+      [field]: ((child[field] || []) as any[]).map(r =>
+        r.id === localId ? { ...record, ...r, id: record.id } : r
+      ),
+    }));
+  }, [patchChild]);
 
-      for (const [originalId, childData] of Object.entries(pendingUpdates)) {
-        try {
-          // Update základních info a návrat "pravdy" z DB
-          await api.updateChild(originalId, childData, currentUserId);
-
-          // 1. Hromadné sekce (Milníky, Slova, Zuby, Váha, Jídlo)
-          await Promise.all([
-            api.syncWeightHeights(originalId, childData.wh || [], currentUserId),
-            api.syncTeethRecords(originalId, currentUserId, childData.teethRecords || []),
-            api.syncFoodRecords(originalId, childData.foodRecords || [], currentUserId),
-            api.syncMilestones(originalId, childData.milestones || [], currentUserId),
-            api.syncWords(originalId, childData.words || [], currentUserId),
-          ]);
-
-          // 2. Denní záznamy (Spánek, Kojení) - seskupeno podle data uvnitř helperu
-          await utils.syncSectionByDate(originalId, currentUserId, childData.sleepRecords || [], api.updateSleepDay);
-          await utils.syncSectionByDate(originalId, currentUserId, childData.breastfeedingRecords || [], api.updateBreastfeedingDay);
-          
-          // 3. Deník (pokud není hromadný sync na backendu)
-          if (childData.diaryRecords) {
-            for (const record of childData.diaryRecords) {
-              const { id, ...diaryData } = record;
-              if (id.startsWith("local-")) {
-                await api.createDiaryEntry(originalId, currentUserId, diaryData);
-              } else {
-                await api.updateDiaryEntry(originalId, currentUserId, id, diaryData);
-              }
-            }
-          }
-
-          syncedIds.push(originalId);
-        } catch (err) {
-          console.warn(`[SYNC] Dítě ${childData.name} selhalo`, err);
-        }
-      }
-
-      // 5. Vyřízení smazaných věcí
-      await processAllDeletions(currentUserId);
-
-      // 6. Vyčištění fronty
-      if (syncedIds.length > 0) {
-        const remaining = { ...pendingUpdates };
-        syncedIds.forEach(id => delete remaining[id]);
-        await AsyncStorage.setItem("pending_child_updates", JSON.stringify(remaining));
-      }
-
-      return syncedIds;
-    } catch (error) {
-      console.error("[SYNC] Kritická chyba:", error);
-      return [];
-    } finally {
-      syncInProgress.current = false;
-    }
-  }, [user, processAllDeletions]);
+  const syncOfflineData = useCallback(async (uid: string) => {
+    // Nejdřív mazání, aby nesmazalo něco, co bylo mezitím přidáno znovu
+    await Promise.all([
+      utils.processDeletionQueue("pending_child_deletions", (id) => api.deleteChild(id, uid)),
+      utils.processDeletionQueue("pending_milestone_deletions", (i) => api.deleteMilestone(i.childId, i.milId, uid)),
+      utils.processDeletionQueue("pending_word_deletions", (i) => api.deleteWord(i.childId, i.wordId, uid)),
+      utils.processDeletionQueue("pending_diary_deletions", (i) => api.deleteDiaryEntry(i.childId, uid, i.diaryId)),
+      utils.processDeletionQueue("pending_food_deletions", (i) => api.deleteFoodRecord(i.childId, i.foodName, uid)),
+      // Fronty ze starší verze aplikace, nové se do nich už nepřidává
+      utils.processDeletionQueue("pending_bf_day_deletions", (i) => api.updateBreastfeedingDay(i.childId, i.date, [], uid)),
+      utils.processDeletionQueue("pending_sleep_day_deletions", (i) => api.updateSleepDay(i.childId, i.date, [], uid)),
+    ]);
+    await utils.pushPending(uid, adoptServerId);
+  }, [adoptServerId]);
 
   const reloadChildren = useCallback(async () => {
     if (isGuestMode()) {
       setIsDataLoaded(true);
       return;
     }
-    if (!user?.id) return;
-  
+    if (!userId) return;
+
     setIsDataLoaded(false);
 
     try {
@@ -212,72 +216,54 @@ export const ChildProvider = ({ children }: { children: React.ReactNode }) => {
       await fetch(`${BASE_URL}/profiles`, { method: 'HEAD' });
 
       // Synchronizace offline dat (pokud jsme online)
-      await syncOfflineData(user.id);
-      
-      // Fetch čerstvých dat z API
-      const childrenFromAPI = await api.fetchChildren(user.id);
+      await enqueue(() => syncOfflineData(userId));
 
-      const pendingStr = await AsyncStorage.getItem("pending_child_updates");
-      const pending = pendingStr ? JSON.parse(pendingStr) : {};
-      const bfDeletionsStr = await AsyncStorage.getItem("pending_bf_day_deletions");
-      const bfDeletions = bfDeletionsStr ? JSON.parse(bfDeletionsStr) : [];
-      const sleepDeletionsStr = await AsyncStorage.getItem("pending_sleep_day_deletions");
-      const sleepDeletions = sleepDeletionsStr ? JSON.parse(sleepDeletionsStr) : [];
-      
-      const currentLocalChildren = allChildrenRef.current;
+      // Fetch čerstvých dat z API. Pokud uživatel mezitím něco změnil, načtou se znovu.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const version = versionRef.current;
+        const fromApi = await enqueue(() => api.fetchChildren(userId));
+        const visible = await utils.hideQueuedDeletions(fromApi);
+        const pending = await utils.readPending();
+        if (isGuestMode() || userIdRef.current !== userId) return; // mezitím odhlášení
+        if (versionRef.current !== version) continue;
 
-      const mergedChildren = childrenFromAPI.map(apiChild => {
-        const localChild = currentLocalChildren.find(c => c.id === apiChild.id);
-
-        const apiBfRecords = (apiChild.breastfeedingRecords || []).filter(rec => 
-          !bfDeletions.some((del: any) => del.childId === apiChild.id && del.date === rec.date)
-        );
-        const apiSleepRecords = (apiChild.sleepRecords || []).filter(rec => 
-          !sleepDeletions.some((del: any) => del.childId === apiChild.id && del.date === rec.date)
-        );
-
-        const cleanedApiChild = {
-          ...apiChild,
-          breastfeedingRecords: apiBfRecords,
-          sleepRecords: apiSleepRecords,
-          // Preserve local timer states — API has timezone-bugged auto-computed values
-          currentModeSleep: localChild?.currentModeSleep ?? apiChild.currentModeSleep,
-          currentModeFeed: localChild?.currentModeFeed ?? apiChild.currentModeFeed,
+        // Dítě s neodeslanými změnami necháme tak, jak je v zařízení
+        const localVersion = (id: string): Child | undefined => {
+          if (!pending[id]) return undefined;
+          const { _dirty, ...stored } = pending[id];
+          return findChild(id) ?? stored;
         };
-
-        if (pending[cleanedApiChild.id]) {
-          return localChild || cleanedApiChild;
+        const merged = visible.map(child => localVersion(child.id) ?? child);
+        // Děti přidané offline server ještě nezná
+        for (const id of Object.keys(pending)) {
+          const local = localVersion(id);
+          if (local && !merged.some(c => c.id === id)) merged.push(local);
         }
-        return cleanedApiChild;
-      });
 
-      setAllChildren(mergedChildren);
-      await updateLocalCache(mergedChildren);
-      setIsDataLoaded(true);
-
-    } catch (error) {
+        applyChildren(() => merged);
+        await saveCache();
+        break;
+      }
+    } catch {
       console.log("ℹ️ [OFFLINE REŽIM] Načítám kompletní data dětí z lokální cache.");
-      
       try {
         const stored = await AsyncStorage.getItem("children");
-        if (stored) {
-          const parsedChildren = JSON.parse(stored);
-          setAllChildren(parsedChildren);
-        }
+        // Data v paměti jsou vždy stejně nová nebo novější než cache
+        if (stored && childrenRef.current.length === 0) applyChildren(() => JSON.parse(stored));
       } catch (cacheError) {
         console.error("Chyba při čtení dětí z cache:", cacheError);
-      } finally {
-        setIsDataLoaded(true);
       }
+    } finally {
+      setIsDataLoaded(true);
     }
-  }, [user, syncOfflineData]);
+  }, [userId, enqueue, syncOfflineData, applyChildren, saveCache]);
 
   // Inicializace při mountu / změně usera
   useEffect(() => {
     let isMounted = true;
 
     const initData = async () => {
-      if (!user) return;
+      if (!userId) return;
       try {
         setIsDataLoaded(false); // Defenzivní nastavení na false před začátkem
         const storedId = await AsyncStorage.getItem("selectedChildId");
@@ -293,7 +279,7 @@ export const ChildProvider = ({ children }: { children: React.ReactNode }) => {
 
     initData();
     return () => { isMounted = false; };
-  }, [user, reloadChildren]);
+  }, [userId, reloadChildren]);
 
   // --- SETTER ID ---
   const setSelectedChildId = useCallback(async (id: string | null) => {
@@ -303,577 +289,241 @@ export const ChildProvider = ({ children }: { children: React.ReactNode }) => {
 
   // ============ CHILD ============
   const updateChild = useCallback(async (childData: Partial<Child> & { id: string }) => {
-    // 1. Lokální update (Optimistické UI)
-    const exists = allChildren.some(c => c.id === childData.id);
-    const updatedChild = exists 
-      ? { ...allChildren.find(c => c.id === childData.id), ...childData } as Child 
-      : childData as Child;
-    const finalDispatchList = exists 
-      ? allChildren.map(c => c.id === childData.id ? updatedChild : c)
-      : [...allChildren, updatedChild];
-
-    setAllChildren(prev => {
-      const found = prev.some(c => c.id === childData.id);
-      if (found) return prev.map(c => c.id === childData.id ? { ...c, ...childData } : c);
-      return [...prev, childData as Child];
-    });
-    await updateLocalCache(finalDispatchList);
-
-    // 2. API Sync
-    try {
-      if (!exists) {
-        await api.createChild(childData, user!.id);
-      } else {
-        const updatePayload: ChildUpdate = {
-          name: childData.name,
-          birthDate: childData.birthDate,
-          sex: childData.sex,
-          photo: childData.photo,
-          currentModeFeed: childData.currentModeFeed,
-          currentModeSleep: childData.currentModeSleep,
-        };
-        await api.updateChild(childData.id, updatePayload, user!.id);
-      }
-    } catch (err) {
-      console.log("[OFFLINE] Update uložen do pending fronty");
-      await utils.handleSyncError(childData.id, finalDispatchList);
+    if (!findChild(childData.id)) {
+      versionRef.current++;
+      applyChildren(list => [...list, childData as Child]);
+      await saveCache();
+      await send(childData.id, () => ["child"], async () => {
+        await api.createChild(childData, userId!);
+      });
+      return;
     }
-  }, [allChildren, user, updateLocalCache]);
+
+    await patchChild(childData.id, child => ({ ...child, ...childData }));
+    const { name, birthDate, sex, photo } = childData;
+    await send(childData.id, () => ["child"], async () => {
+      await api.updateChild(childData.id, { name, birthDate, sex, photo }, userId!);
+    });
+  }, [userId, applyChildren, saveCache, patchChild, send]);
 
   const deleteChild = useCallback(async (childId: string) => {
-    // 1. Lokální odstranění
-    const updatedChildren = allChildren.filter(c => c.id !== childId);
-    setAllChildren(updatedChildren);
-    await updateLocalCache(updatedChildren);
-    // 2. Vyčistit z fronty čekajících změn (pokud tam bylo nové/upravené dítě)
-    const pendingStr = await AsyncStorage.getItem("pending_child_updates");
-    if (pendingStr) {
-      const pending = JSON.parse(pendingStr);
-      if (pending[childId]) {
-        delete pending[childId];
-        await AsyncStorage.setItem("pending_child_updates", JSON.stringify(pending));
-      }
-    }
-    if (selectedChildId === childId) {
-      await setSelectedChildId(null);
-    }
-    // 3. API Sync nebo Deletion Queue
-    try {
-      await api.deleteChild(childId, user!.id);
-    } catch (err: any) {
-      // Pokud chyba není 404 (již smazáno), přidáme do fronty na smazání
-      if (!err?.message?.includes("404")) {
-        await utils.addToDeletionQueue("pending_child_deletions", childId);
-      }
-    }
-  }, [allChildren, selectedChildId, setSelectedChildId, updateLocalCache, user]);
+    versionRef.current++;
+    applyChildren(list => list.filter(c => c.id !== childId));
+    await saveCache();
+    if (selectedChildId === childId) await setSelectedChildId(null);
+    if (isGuestMode()) return;
 
-  const updateBreastfeedingDayRecord = useCallback(
-    async (
-      childId: string,
-      date: string,
-      bfData: BreastfeedingSyncDay,
-      currentModeFeed?: Child["currentModeFeed"]
-    ) => {
-
-      // 1. Optimistický update (aby UI ihned reagovalo před dokončením API requestu)
-      const buildUpdatedList = (modeFeed: Child["currentModeFeed"]) =>
-        allChildren.map((child) => {
-          if (child.id !== childId) return child;
-          const otherDaysRecords = (child.breastfeedingRecords || []).filter(r => r.date !== date);
-          const recordsWithChildId = bfData.map(item => ({
-            ...item,
-            child_id: childId,
-            id: item.id || `local-${Date.now()}-${Math.random()}` // Generování ID pokud chybí
-          }));
-
-          const allRecords = [...otherDaysRecords, ...recordsWithChildId];
-
-          // Pokud volající nepředal explicitní stav časovače (např. editace dne),
-          // určí ho nejnovější záznam ze všech dní.
-          const resolvedModeFeed = modeFeed !== undefined ? modeFeed : timerFromLatest(allRecords);
-
-          return {
-            ...child,
-            breastfeedingRecords: allRecords,
-            currentModeFeed: resolvedModeFeed,
-          };
-        });
-
-      // provizorní stav do UI
-      const provisionalList = buildUpdatedList(currentModeFeed);
-      setAllChildren(provisionalList);
-      await updateLocalCache(provisionalList);
-
-      // 2. Odeslání na API
+    await enqueue(async () => {
+      await utils.removePendingChild(childId);
       try {
-        // Časovač posíláme vždy explicitně se startem v UTC (backend nezná časové pásmo)
-        const timerToSend = provisionalList.find(c => c.id === childId)?.currentModeFeed ?? null;
-        const apiResponse = await api.updateBreastfeedingDay(childId, date, bfData, user!.id, timerToSend);
-
-        const finalList = provisionalList.map((child) => {
-          if (child.id !== childId) return child;
-          const otherDaysRecords = (child.breastfeedingRecords || []).filter(r => r.date !== date);
-
-          // Server je zdroj pravdy; provisional (resolvedModeFeed) je jen fallback,
-          // kdyby z nějakého důvodu apiResponse neobsahovala currentModeFeed.
-          const finalModeFeed = apiResponse.currentModeFeed !== undefined
-            ? apiResponse.currentModeFeed
-            : child.currentModeFeed;
-
-          return {
-            ...child,
-            breastfeedingRecords: [...otherDaysRecords, ...apiResponse.records],
-            currentModeFeed: finalModeFeed,
-          };
-        });
-
-        setAllChildren(finalList);
-        await updateLocalCache(finalList);
-
+        await api.deleteChild(childId, userId!);
       } catch (err) {
-        console.log("Offline nebo chyba: Záznam ukládáme optimisticky do cache");
-        await updateLocalCache(provisionalList);
-        await utils.handleSyncError(childId, provisionalList);
-
-        if (bfData.length === 0) {
-          await utils.addToDeletionQueue("pending_bf_day_deletions", { childId, date });
+        // 404 = na serveru není, jinak smazat později
+        if (!(err instanceof api.ApiError && err.status === 404)) {
+          await utils.addToDeletionQueue("pending_child_deletions", childId);
         }
+      } finally {
+        versionRef.current++;
       }
-    },
-    [allChildren, user, updateLocalCache]
-  );
-
-  // ============ SLEEP ============
-  const updateSleepDayRecord = useCallback(
-    async (
-      childId: string,
-      date: string,
-      sleepData: SleepSyncDay,
-      currentModeSleep?: Child["currentModeSleep"]
-    ) => {
-
-      const buildUpdatedList = (modeSleep: Child["currentModeSleep"]) =>
-        allChildren.map((child) => {
-          if (child.id !== childId) return child;
-
-          const otherDaysRecords = (child.sleepRecords || []).filter(r => r.date !== date);
-          const recordsWithChildId = sleepData.map(item => ({
-            ...item,
-            child_id: childId,
-            id: item.id || `local-${Date.now()}-${Math.random()}`
-          }));
-
-          const allRecords = [...otherDaysRecords, ...recordsWithChildId];
-          const resolvedModeSleep = modeSleep !== undefined ? modeSleep : timerFromLatest(allRecords);
-
-          return {
-            ...child,
-            sleepRecords: allRecords,
-            currentModeSleep: resolvedModeSleep,
-          };
-        });
-
-      const provisionalList = buildUpdatedList(currentModeSleep);
-      setAllChildren(provisionalList);
-      await updateLocalCache(provisionalList);
-
-      try {
-        // Časovač posíláme vždy explicitně se startem v UTC (backend nezná časové pásmo)
-        const timerToSend = provisionalList.find(c => c.id === childId)?.currentModeSleep ?? null;
-        const apiResponse = await api.updateSleepDay(childId, date, sleepData, user!.id, timerToSend);
-
-        const finalList = provisionalList.map((child) => {
-          if (child.id !== childId) return child;
-          const otherDaysRecords = (child.sleepRecords || []).filter(r => r.date !== date);
-
-          const finalModeSleep = apiResponse.currentModeSleep !== undefined
-            ? apiResponse.currentModeSleep
-            : child.currentModeSleep;
-
-          return {
-            ...child,
-            sleepRecords: [...otherDaysRecords, ...apiResponse.records],
-            currentModeSleep: finalModeSleep,
-          };
-        });
-
-        setAllChildren(finalList);
-        await updateLocalCache(finalList);
-
-      } catch (err) {
-        console.log("Offline nebo chyba: Záznam spánku ukládáme optimisticky do cache");
-        await updateLocalCache(provisionalList);
-        await utils.handleSyncError(childId, provisionalList);
-
-        if (sleepData.length === 0) {
-          await utils.addToDeletionQueue("pending_sleep_day_deletions", { childId, date });
-        }
-      }
-    },
-    [allChildren, user, updateLocalCache]
-  );
-
-  // ============ WEIGHT & HEIGHT ============
-  const addWeightHeightRecord = useCallback(async (childId: string, entry: Omit<WeightHeight, 'id' | 'child_id'>) => {
-    const localId = `local-${Date.now()}`;
-    const newFullEntry = { ...entry, id: localId, child_id: childId };
-    // 1. Příprava dat (UI + Cache)
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return { ...child, wh: [...(child.wh || []), newFullEntry] };
     });
-    setAllChildren(newList);
-    await updateLocalCache(newList);
+  }, [userId, selectedChildId, setSelectedChildId, applyChildren, saveCache, enqueue]);
 
-    // 2. API Sync / Pending Queue
-    try {
-      const childData = newList.find(c => c.id === childId);
-      if (childData) {
-        await api.syncWeightHeights(childId, childData.wh || [], user!.id);
-      }
-    } catch (err) {
-      console.log("Offline: WH záznam uložen do pending_child_updates");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
+  // ============ KOJENÍ A SPÁNEK (po dnech) ============
+  const updateBreastfeedingDayRecord = useCallback(async (
+    childId: string,
+    date: string,
+    bfData: BreastfeedingSyncDay,
+    currentModeFeed?: Child["currentModeFeed"]
+  ) => {
+    const dayRecords = bfData.map(item => ({ ...item, date, child_id: childId, id: item.id || newLocalId() }));
+    await patchChild(childId, child => {
+      const records = [...(child.breastfeedingRecords || []).filter(r => r.date !== date), ...dayRecords];
+      return {
+        ...child,
+        breastfeedingRecords: records,
+        currentModeFeed: currentModeFeed !== undefined
+          ? currentModeFeed
+          : timerAfterEdit(child.breastfeedingRecords || [], records, child.currentModeFeed),
+      };
+    });
 
-  const updateWeightHeightRecord = useCallback(async (childId: string, whId: string, updatedEntry: any) => {
-    // 1. Příprava nového seznamu
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      const newWhList = (child.wh || []).map(w => 
-        w.id === whId ? { ...updatedEntry, id: whId, child_id: childId } : w
+    await send(childId, () => ["child", `bf:${date}`], async () => {
+      const child = findChild(childId);
+      if (!child) return;
+      const sent = byDate(child.breastfeedingRecords, date);
+      // Časovač posíláme vždy explicitně se startem v UTC (backend nezná časové pásmo)
+      const response = await api.updateBreastfeedingDay(childId, date, sent, userId!, child.currentModeFeed ?? null);
+      await patchChild(childId, c =>
+        // Uživatel mezitím den znovu upravil – novější podoba se odešle hned po této
+        sameItems(byDate(c.breastfeedingRecords, date), sent)
+          ? { ...c, breastfeedingRecords: [...(c.breastfeedingRecords || []).filter(r => r.date !== date), ...response.records] }
+          : c
       );
-      return { ...child, wh: newWhList };
     });
-    // 2. Update UI i Cache
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 3. API Sync / Pending Queue
-    try {
-      const childData = newList.find(c => c.id === childId);
-      if (childData) {
-        await api.syncWeightHeights(childId, childData.wh || [], user!.id);
-      }
-    } catch (err) {
-      console.log("Offline: WH edit uložen do pending");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
+  }, [userId, patchChild, send]);
 
-  const deleteWeightHeightRecord = useCallback(async (childId: string, whId: string) => {
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return { ...child, wh: (child.wh || []).filter(r => r.id !== whId) };
+  const updateSleepDayRecord = useCallback(async (
+    childId: string,
+    date: string,
+    sleepData: SleepSyncDay,
+    currentModeSleep?: Child["currentModeSleep"]
+  ) => {
+    const dayRecords = sleepData.map(item => ({ ...item, date, child_id: childId, id: item.id || newLocalId() }));
+    await patchChild(childId, child => {
+      const records = [...(child.sleepRecords || []).filter(r => r.date !== date), ...dayRecords];
+      return {
+        ...child,
+        sleepRecords: records,
+        currentModeSleep: currentModeSleep !== undefined
+          ? currentModeSleep
+          : timerAfterEdit(child.sleepRecords || [], records, child.currentModeSleep),
+      };
     });
-    
-    setAllChildren(newList);
-    await updateLocalCache(newList);
 
-    await utils.removeFromPendingUpdates(childId, 'wh', whId);
+    await send(childId, () => ["child", `sleep:${date}`], async () => {
+      const child = findChild(childId);
+      if (!child) return;
+      const sent = byDate(child.sleepRecords, date);
+      const response = await api.updateSleepDay(childId, date, sent, userId!, child.currentModeSleep ?? null);
+      await patchChild(childId, c =>
+        sameItems(byDate(c.sleepRecords, date), sent)
+          ? { ...c, sleepRecords: [...(c.sleepRecords || []).filter(r => r.date !== date), ...response.records] }
+          : c
+      );
+    });
+  }, [userId, patchChild, send]);
 
-    if (whId.toString().startsWith("local-")) return;
+  // ============ WEIGHT & HEIGHT (posílá se vždy celý seznam) ============
+  const saveWeightHeights = useCallback(async (childId: string, change: (list: WeightHeight[]) => WeightHeight[]) => {
+    await patchChild(childId, child => ({ ...child, wh: change(child.wh || []) }));
+    await send(childId, () => ["wh"], async () => {
+      const child = findChild(childId);
+      if (child) await api.syncWeightHeights(childId, child.wh || [], userId!);
+    });
+  }, [userId, patchChild, send]);
 
-    try {
-      const childData = newList.find(c => c.id === childId);
-      await api.syncWeightHeights(childId, childData?.wh || [], user!.id);
-    } catch (err) {
-      console.log("Offline: Smazání WH uloženo do fronty");
-      await utils.addToDeletionQueue("pending_wh_deletions", { childId, whId });
-    }
-  }, [allChildren, user, updateLocalCache]);
+  const addWeightHeightRecord = useCallback((childId: string, entry: Omit<WeightHeight, 'id' | 'child_id'>) =>
+    saveWeightHeights(childId, list => [...list, { ...entry, id: newLocalId(), child_id: childId }]),
+  [saveWeightHeights]);
+
+  const updateWeightHeightRecord = useCallback((childId: string, whId: string, updatedEntry: any) =>
+    saveWeightHeights(childId, list => list.map(w => (w.id === whId ? { ...updatedEntry, id: whId, child_id: childId } : w))),
+  [saveWeightHeights]);
+
+  const deleteWeightHeightRecord = useCallback((childId: string, whId: string) =>
+    saveWeightHeights(childId, list => list.filter(w => w.id !== whId)),
+  [saveWeightHeights]);
 
   // ============ FOOD ============
   const updateFoodRecord = useCallback(async (childId: string, foodRecords: FoodRecord[]) => {
-    // 1. Příprava dat
-    const newList = allChildren.map(child => 
-      child.id === childId ? { ...child, foodRecords } : child
+    await patchChild(childId, child => ({ ...child, foodRecords }));
+    // Potravina přidaná znovu po smazání už se smazat nesmí
+    await utils.removeFromDeletionQueue("pending_food_deletions", i =>
+      i.childId === childId && foodRecords.some(f => f.food_name === i.foodName)
     );
-    // 2. Update UI i Cache
-    setAllChildren(newList);
-    await updateLocalCache(newList); 
-    // 3. API Sync
-    try {
-      await api.syncFoodRecords(childId, foodRecords, user!.id);
-    } catch (err) {
-      console.log("Offline: Ukládám jídlo do fronty");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
+    await send(childId, () => ["food"], async () => {
+      const child = findChild(childId);
+      if (child) await api.syncFoodRecords(childId, child.foodRecords || [], userId!);
+    });
+  }, [userId, patchChild, send]);
 
   const deleteFoodRecord = useCallback(async (childId: string, foodName: string) => {
-    // 1. UI & Cache Update
-    const newList = allChildren.map(child => 
-      child.id === childId
-        ? { ...child, foodRecords: (child.foodRecords || []).filter(r => r.food_name !== foodName) }
-        : child
-    );
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-
-    // 2. Odstranění z fronty čekajících uploadů (pokud tam bylo)
-    await utils.removeFromPendingUpdates(childId, 'foodRecords', foodName, 'food_name');
-
-    // 3. API volání / Mazací fronta pomocí helperu
-    try {
-      await api.deleteFoodRecord(childId, foodName, user!.id);
-    } catch (err) {
-      await utils.addToDeletionQueue("pending_food_deletions", { childId, foodName });
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  // ============ DIARY ============
-  const addDiaryRecord = useCallback(async (childId: string, entry: DiaryCreate) => {
-    const localId = `local-${Date.now()}`;
-    const newFullEntry = { ...entry, id: localId, child_id: childId };
-    // 1. Příprava dat (UI + Cache)
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return { ...child, diaryRecords: [newFullEntry, ...(child.diaryRecords || [])] };
-    });
-    // Update UI i Cache naráz
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 2. API Sync / Pending Queue
-    try {
-      await api.createDiaryEntry(childId, user!.id, entry);
-    } catch (err) {
-      console.log("Offline: Diary záznam uložen do pending_child_updates");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const updateDiaryRecord = useCallback(async (
-    childId: string, 
-    diaryId: string, 
-    updates: DiaryUpdate
-  ) => {
-    // 1. Příprava dat
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      const updatedRecords = (child.diaryRecords || []).map(rec => 
-        rec.id === diaryId ? { ...rec, ...updates } : rec
-      );
-      return { ...child, diaryRecords: updatedRecords };
-    });
-
-    setAllChildren(newList);
-    // 2. Update UI a Cache
-    await updateLocalCache(newList);
-
-    // 3. API Sync / Pending Queue
-    try {
-      if (diaryId.toString().startsWith("local-")) {
-        console.log("Editace lokálního záznamu - sync proběhne při celkovém odeslání");
-        await utils.handleSyncError(childId, newList);
-      } else {
-        await api.updateDiaryEntry(childId, user!.id, diaryId, updates);
-      }
-    } catch (err) {
-      console.log("Offline: Update deníku uložen do pending_child_updates");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const deleteDiaryRecord = useCallback(async (childId: string, diaryId: string) => {
-    // 1. UI update + Cache
-    const newList = allChildren.map(child => 
-      child.id === childId
-        ? { ...child, diaryRecords: (child.diaryRecords || []).filter(r => r.id !== diaryId) }
-        : child
-    );
-    
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 2. Vyčistíme i z fronty čekajících uploadů
-    await utils.removeFromPendingUpdates(childId, 'diaryRecords', diaryId);
-    // 3. Pokud je lokální, končíme
-    if (diaryId.toString().startsWith("local-")) return;
-    // 4. API / Mazací fronta pomocí helperu
-    try {
-      await api.deleteDiaryEntry(childId, user!.id, diaryId);
-    } catch (err) {
-      console.log("Offline: Mazání deníku uloženo do fronty");
-      await utils.addToDeletionQueue("pending_diary_deletions", { childId, diaryId });
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  // ============ WORDS ============
-  const addWordRecord = useCallback(async (childId: string, wordName: string, date: string, note?: string) => {
-    const newEntry = { date, note: note?.trim() || "" };
-    const localId = `local-${Date.now()}`;
-    // 1. Příprava dat (UI + Cache)
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      const newWord: Word = { 
-        id: localId, 
-        child_id: childId, 
-        name: wordName.trim(), 
-        entries: [{ ...newEntry, id: `entry-${Date.now()}` }] 
-      };
-      return { ...child, words: [...(child.words || []), newWord] };
-    });
-
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 2. API volání přes createWord
-    try {
-      await api.createWord(childId, { name: wordName.trim(), entries: [newEntry] }, user!.id);
-    } catch (err) {
-      console.log("Offline: Slovo uloženo do pending_child_updates");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const updateWordRecord = useCallback(async (childId: string, wordId: string, name: string, entries: any[]) => {
-    // 1. Příprava dat
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return {
-        ...child,
-        words: (child.words || []).map(w => 
-          w.id === wordId ? { ...w, name: name.trim(), entries } : w
-        )
-      };
-    });
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-
-    // 2. API volání
-    try {
-      const cleanEntries = entries.map(({ id, ...rest }) => ({
-        ...rest,
-        note: rest.note || ""
-      }));
-      await api.updateWord(childId, wordId, { name: name.trim(), entries: cleanEntries }, user!.id);
-    } catch (err) {
-      console.log("Offline: Update slova uložen do pending");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const deleteWordRecord = useCallback(async (childId: string, wordId: string) => {
-    // 1. UI update + Cache
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      const updatedWords = (child.words || []).filter(w => w.id !== wordId);
-      return { ...child, words: updatedWords };
-    });
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 2. Vyčistit z fronty čekajících uploadů
-    await utils.removeFromPendingUpdates(childId, 'words', wordId);
-    // 3. Pokud je lokální, končíme
-    if (wordId.toString().startsWith("local-")) return;
-    // 4. API / Mazací fronta pomocí helperu
-    try {
-      await api.deleteWord(childId, wordId, user!.id);
-    } catch (err) {
-      console.log("Offline: Smazání slova uloženo do fronty");
-      await utils.addToDeletionQueue("pending_word_deletions", { childId, wordId });
-    }
-  }, [allChildren, user, updateLocalCache]);
+    await patchChild(childId, child => ({
+      ...child,
+      foodRecords: (child.foodRecords || []).filter(r => r.food_name !== foodName),
+    }));
+    if (isGuestMode()) return;
+    await deleteOnServer("pending_food_deletions", () => ({ childId, foodName }), () => api.deleteFoodRecord(childId, foodName, userId!));
+  }, [userId, patchChild, deleteOnServer]);
 
   // ============ TEETH ============
   const updateTeethRecord = useCallback(async (childId: string, teethRecords: any[]) => {
-    // 1. Příprava dat
-    const newList = allChildren.map(child => 
-      child.id === childId ? { ...child, teethRecords } : child
-    );
-    setAllChildren(newList);
-    // 2. Update UI a Cache
-    await updateLocalCache(newList);
-    // 3. API Sync / Offline Fronta
-    try {
-      await api.syncTeethRecords(childId, user!.id, teethRecords);
-    } catch (err) {
-      console.log("Offline: Zuby uloženy do pending_child_updates");
-      await utils.handleSyncError(childId, newList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  // ============ MILESTONES ============
-  const addMilestoneRecord = useCallback(async (childId: string, data: Omit<Milestone, 'id' | 'child_id'>) => {
-    const tempId = `local-${Date.now()}`;
-    const tempRecord: Milestone = { ...data, id: tempId, child_id: childId };
-    // 1. Příprava dat (UI + Cache)
-    const updatedList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return {
-        ...child,
-        milestones: [...(child.milestones || []), tempRecord]
-      };
+    await patchChild(childId, child => ({ ...child, teethRecords }));
+    await send(childId, () => ["teeth"], async () => {
+      const child = findChild(childId);
+      if (child) await api.syncTeethRecords(childId, userId!, child.teethRecords || []);
     });
-    setAllChildren(updatedList);
-    await updateLocalCache(updatedList);
-    // 2. API Sync / Pending Queue
-    try {
-      const targetChild = updatedList.find(c => c.id === childId);
-      // Voláme hromadný sync
-      const syncedMilestones = await api.syncMilestones(childId, targetChild?.milestones || [], user!.id);
+  }, [userId, patchChild, send]);
 
-      // Pokud sync prošel, aktualizujeme stav i cache s ostrými ID z DB
-      const finalChildren = updatedList.map(child => 
-        child.id === childId ? { ...child, milestones: syncedMilestones } : child
-      );
-      setAllChildren(finalChildren);
-      await updateLocalCache(finalChildren);
-    } catch (err) {
-      console.log("Offline: Milník uložen do pending_child_updates");
-      await utils.handleSyncError(childId, updatedList);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const updateMilestoneRecord = useCallback(async (childId: string, milestoneId: string, data: Partial<Milestone>) => {
-    // 1. Příprava nového stavu
-    const updatedChildren = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      return {
-        ...child,
-        milestones: (child.milestones || []).map(m => 
-          m.id.toString() === milestoneId.toString() ? { ...m, ...data } : m
-        )
-      };
+  // ============ MILNÍKY, SLOVA, DENÍK (jednotlivé záznamy) ============
+  const addRecord = useCallback(async (childId: string, field: utils.RecordField, data: any) => {
+    const localId = newLocalId();
+    const record = { ...data, id: localId, child_id: childId };
+    await patchChild(childId, child => ({ ...child, [field]: [...((child[field] || []) as any[]), record] }));
+    await send(childId, () => [`${field}:${localId}`], async () => {
+      const created = await utils.createRecord(childId, field, record, userId!);
+      await adoptServerId(childId, field, localId, created);
     });
-    // 2. Update UI a Cache naráz
-    setAllChildren(updatedChildren);
-    await updateLocalCache(updatedChildren);
-    // 3. API Sync / Offline Fronta
-    try {
-      const childToSync = updatedChildren.find(c => c.id === childId);
-      if (childToSync) {
-        await api.syncMilestones(childId, childToSync.milestones || [], user!.id);
+  }, [userId, patchChild, send, adoptServerId]);
+
+  const editRecord = useCallback(async (childId: string, field: utils.RecordField, recordId: string, data: any) => {
+    const id = serverId(recordId);
+    await patchChild(childId, child => ({
+      ...child,
+      [field]: ((child[field] || []) as any[]).map(r => (r.id === id ? { ...r, ...data } : r)),
+    }));
+    // ID až v okamžiku odeslání – mezitím ho mohl přidělit server
+    await send(childId, () => [`${field}:${serverId(recordId)}`], async () => {
+      const record = (findChild(childId)?.[field] as any[] | undefined)?.find(r => r.id === serverId(recordId));
+      if (!record) return;
+      if (utils.isLocalId(record.id)) {
+        // Vytvoření předtím selhalo, záznam čeká ve frontě
+        await adoptServerId(childId, field, record.id, await utils.createRecord(childId, field, record, userId!));
+      } else {
+        await utils.updateRecord(childId, field, record, userId!);
       }
-    } catch (err) {
-      console.log("Offline: Update milníku uložen do pending");
-      await utils.handleSyncError(childId, updatedChildren);
-    }
-  }, [allChildren, user, updateLocalCache]);
-
-  const deleteMilestoneRecord = useCallback(async (childId: string, milId: string) => {
-    // 1. UI update + Cache
-    const newList = allChildren.map(child => {
-      if (child.id !== childId) return child;
-      const updatedMilestones = (child.milestones || []).filter(
-        m => m.id.toString() !== milId.toString()
-      );
-      return { ...child, milestones: updatedMilestones };
     });
-    setAllChildren(newList);
-    await updateLocalCache(newList);
-    // 2. Vyčistit z fronty čekajících uploadů
-    await utils.removeFromPendingUpdates(childId, 'milestones', milId);
-    // 3. Pokud je lokální, končíme
-    if (milId.toString().startsWith("local-")) return;
-    // 4. API / Mazací fronta pomocí helperu
-    try {
-      await api.deleteMilestone(childId, milId, user!.id);
-    } catch (err) {
-      console.log("Offline: Smazání milníku uloženo do fronty");
-      await utils.addToDeletionQueue("pending_milestone_deletions", { childId, milId });
-    }
-  }, [allChildren, user, updateLocalCache]);
+  }, [userId, patchChild, send, adoptServerId]);
+
+  const removeRecord = useCallback(async (
+    childId: string,
+    field: utils.RecordField,
+    recordId: string,
+    queue: string,
+    item: (id: string) => any,
+    request: (id: string) => Promise<unknown>
+  ) => {
+    const id = serverId(recordId);
+    await patchChild(childId, child => ({
+      ...child,
+      [field]: ((child[field] || []) as any[]).filter(r => r.id !== id),
+    }));
+    if (isGuestMode()) return;
+    await deleteOnServer(queue, () => item(serverId(recordId)), async () => {
+      // Dočasné ID = na server se záznam nikdy nedostal
+      if (!utils.isLocalId(serverId(recordId))) await request(serverId(recordId));
+    });
+  }, [patchChild, deleteOnServer]);
+
+  const addDiaryRecord = useCallback((childId: string, entry: DiaryCreate) =>
+    addRecord(childId, "diaryRecords", entry), [addRecord]);
+  const updateDiaryRecord = useCallback((childId: string, diaryId: string, updates: DiaryUpdate) =>
+    editRecord(childId, "diaryRecords", diaryId, updates), [editRecord]);
+  const deleteDiaryRecord = useCallback((childId: string, diaryId: string) =>
+    removeRecord(childId, "diaryRecords", diaryId, "pending_diary_deletions",
+      id => ({ childId, diaryId: id }), id => api.deleteDiaryEntry(childId, userId!, id)),
+  [userId, removeRecord]);
+
+  const addWordRecord = useCallback((childId: string, wordName: string, date: string, note?: string) =>
+    addRecord(childId, "words", {
+      name: wordName.trim(),
+      entries: [{ id: `entry-${Date.now()}`, date, note: note?.trim() || "" }],
+    }), [addRecord]);
+  const updateWordRecord = useCallback((childId: string, wordId: string, name: string, entries: any[]) =>
+    editRecord(childId, "words", wordId, { name: name.trim(), entries }), [editRecord]);
+  const deleteWordRecord = useCallback((childId: string, wordId: string) =>
+    removeRecord(childId, "words", wordId, "pending_word_deletions",
+      id => ({ childId, wordId: id }), id => api.deleteWord(childId, id, userId!)),
+  [userId, removeRecord]);
+
+  const addMilestoneRecord = useCallback((childId: string, data: Omit<Milestone, 'id' | 'child_id'>) =>
+    addRecord(childId, "milestones", data), [addRecord]);
+  const updateMilestoneRecord = useCallback((childId: string, milestoneId: string, data: Partial<Milestone>) =>
+    editRecord(childId, "milestones", milestoneId, data), [editRecord]);
+  const deleteMilestoneRecord = useCallback((childId: string, milId: string) =>
+    removeRecord(childId, "milestones", milId, "pending_milestone_deletions",
+      id => ({ childId, milId: id }), id => api.deleteMilestone(childId, id, userId!)),
+  [userId, removeRecord]);
 
   return (
     <ChildContext.Provider

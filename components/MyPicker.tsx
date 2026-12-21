@@ -39,7 +39,7 @@ export default function MyPicker({ data, selectedValue, onChange, setName, place
       >
         <Picker.Item label={placeholder} value="" enabled={false} />
         {[...data]
-          .sort((a, b) => a.label.localeCompare(b.label))
+          .sort((a, b) => a.label.localeCompare(b.label, "cs"))
           .map(item => (
             <Picker.Item key={item.id} label={item.label} value={item.id} />
 ))}

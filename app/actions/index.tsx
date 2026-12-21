@@ -40,7 +40,7 @@ export default function Actions() {
       if (selectedChildId) {
         reloadChildren();
       }
-    }, [selectedChildId])
+    }, [selectedChildId, reloadChildren])
   );
 
   // aby se aktualizovala fotka v inicialCircle

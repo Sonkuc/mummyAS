@@ -119,6 +119,7 @@ export default function ProfileEdit() {
     router.replace("/auth/login");
   } catch (error) {
     console.error(error);
+    showAlert("Chyba", "Účet se nepodařilo smazat. Zkus to prosím znovu.");
   } finally {
     setLoading(false);
   }

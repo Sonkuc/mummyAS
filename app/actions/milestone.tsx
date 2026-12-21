@@ -46,7 +46,7 @@ export default function Milestone() {
                     {m.name}
                   </Text>
                 </View>
-                {m.note?.trim() !== "" && (
+                {!!m.note?.trim() && (
                   <Text style={styles.note}>{m.note}</Text>
                 )}
               </GroupSection>

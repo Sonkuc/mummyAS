@@ -48,7 +48,7 @@ export default function ChildAdd() {
     }
 
     const duplicate = allChildren.some(c => 
-      c.name.trim().toLowerCase() === name.toLowerCase() && 
+      c.name.trim().toLowerCase() === name.trim().toLowerCase() && 
       c.birthDate.slice(0, 10) === formatDateLocal(birthDate)
     );
     if (duplicate) {

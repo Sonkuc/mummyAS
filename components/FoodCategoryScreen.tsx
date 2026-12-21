@@ -13,6 +13,7 @@ import MyTextInput from "./MyTextInput";
 import Note from "./Note";
 import { FoodRecord, FoodRecordUpdate } from "./storage/interfaces";
 import Subtitle from "./Subtitle";
+import { showAlert } from "./showAlert";
 import Title from "./Title";
 
 type FoodItem = {
@@ -164,6 +165,13 @@ export default function FoodCategoryScreen({ title, categoryKey, dataList }: Pro
   const handleAddNewFood = async () => {
     const label = newFoodLabel.trim();
     if (!label) return;
+
+    // Uložení existující potraviny by jí smazalo datum zavedení
+    const sameName = (name: string) => name.toLowerCase() === label.toLowerCase();
+    if (dataList.some(item => sameName(item.label)) || selectedChild?.foodRecords?.some(r => sameName(r.food_name))) {
+      showAlert("Potravina už existuje", `„${label}“ už v seznamu je.`);
+      return;
+    }
 
     await saveFoodData(label, { date: "" });
     setShowAddModal(false);

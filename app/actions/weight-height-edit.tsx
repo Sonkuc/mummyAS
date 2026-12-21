@@ -15,7 +15,7 @@ import ValidatedDateInput from "@/components/ValidDateInput";
 import { useChild } from "@/contexts/ChildContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 
 export default function WeightHeightEdit() {
@@ -36,8 +36,10 @@ export default function WeightHeightEdit() {
   const HIDE_MODE_KEY = "hideMode";
 
   const currentWhRecord = useMemo(() => {
-    return selectedChild?.wh?.find((wh: WeightHeight) => wh.id === whId);
-  }, [whId, selectedChild]);
+    // Server při každém uložení přiděluje měřením nová ID, proto i hledání podle data
+    return selectedChild?.wh?.find((wh: WeightHeight) => wh.id === whId)
+      ?? selectedChild?.wh?.find((wh: WeightHeight) => wh.date === originalDate);
+  }, [whId, originalDate, selectedChild]);
 
   const validateNumberInput = (text: string) => {
     let cleaned = text.replace(/[^0-9.,]/g, "").replace(",", ".");
@@ -62,8 +64,12 @@ export default function WeightHeightEdit() {
     }
   };
 
+  // Formulář naplnit jen jednou – načtení dat na pozadí nesmí přepsat rozepsané změny
+  const isInitialized = useRef(false);
+
   useEffect(() => {
-    if (currentWhRecord) {
+    if (currentWhRecord && !isInitialized.current) {
+      isInitialized.current = true;
       const formatForInput = (val: any) => {
         if (val === null || val === undefined) return "";
         return String(val).replace(".", ",");
@@ -89,14 +95,19 @@ export default function WeightHeightEdit() {
   }, [currentWhRecord]);
         
 const handleSave = async () => {
-  if (!selectedChildId || !whId || !selectedChild || isSaving) return;
+  if (!selectedChildId || !currentWhRecord || !selectedChild || isSaving) return;
   
   const dateExists = selectedChild.wh?.some(
-    (wh: any) => wh.id !== whId && wh.date === date
+    (wh: any) => wh.id !== currentWhRecord.id && wh.date === date
   );   
 
   if (dateExists) {
     showAlert("Chyba", "Záznam pro toto datum už existuje.");
+    return;
+  }
+
+  if (![weight, height, head, foot, clothes].some(v => v.trim())) {
+    showAlert("Chybí údaje", "Vyplň aspoň jednu hodnotu.");
     return;
   }
 
@@ -117,7 +128,7 @@ const handleSave = async () => {
       clothes: clothes.trim() || null,
     };
 
-    await updateWeightHeightRecord(selectedChildId, whId, updatedData);
+    await updateWeightHeightRecord(selectedChildId, currentWhRecord.id, updatedData);
 
     router.back();
   } catch (error) {
@@ -135,7 +146,7 @@ const handleSave = async () => {
           <DeleteButton 
             type="wh" 
             childId={selectedChildId} 
-            recordId={whId}
+            recordId={currentWhRecord?.id ?? whId}
             onDeleteSuccess={() => router.replace("/actions/weight-height")}              />
         ) : null}
       </CustomHeader>

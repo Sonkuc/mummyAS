@@ -39,7 +39,8 @@ export default function SpeakingEdit() {
   }, [currentWord, wordId]);
 
   const handleSave = async () => {
-    if (!selectedChildId || !wordId || !selectedChild) return;
+    // Dokud se slovo nenačetlo, nic neukládat – přepsalo by se prázdnými údaji
+    if (!selectedChildId || !wordId || !selectedChild || !isInitialized.current) return;
 
     try {
       await updateWordRecord(
@@ -48,11 +49,10 @@ export default function SpeakingEdit() {
         name, 
         entries
       );
-      
-      router.back();
     } catch (error) {
       console.error("Chyba při ukládání:", error);
       showAlert("Chyba", "Nepodařilo se uložit změny.");
+      return false;
     }
   };
 

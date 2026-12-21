@@ -139,7 +139,7 @@ export default function BreastfeedingAdd() {
       // 1. Příprava dat (očištění od UI polí jako label)
       const bfSyncDay: BreastfeedingSyncDay = records.map(({ label, ...rest }) => ({
         id: rest.id,
-        date: rest.date,
+        date: newDate, // datum šlo změnit i po přidání časů
         time: rest.time,
         state: rest.state,
       }));

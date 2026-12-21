@@ -1,3 +1,4 @@
+import { showAlert } from "@/components/showAlert";
 import CheckButton from "@/components/CheckButton";
 import CustomHeader from "@/components/CustomHeader";
 import DateSelector from "@/components/DateSelector";
@@ -25,7 +26,9 @@ export default function AddMilestone() {
 
   const handleAdd = async () => {
     let finalName = name.trim();
-    if (!finalName || !selectedChildId || !selectedChild) {
+    if (!selectedChildId || !selectedChild) return;
+    if (!finalName) {
+      showAlert("Chybí název", "Napiš milník nebo ho vyber z nabídky.");
       return;
     }
 

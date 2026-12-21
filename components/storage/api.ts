@@ -3,11 +3,23 @@
 
 import { GuestModeError, isGuestMode } from "@/lib/guest";
 import { supabase } from "@/lib/supabase";
-import { BreastfeedingRecord, BreastfeedingSyncDay, Child, ChildUpdate, Diary, DiaryCreate, DiaryUpdate, FoodRecord, FoodRecordCreate, Milestone, SleepRecord, SleepSyncDay, TeethRecord, WeightHeight, Word, WordEntry, WordUpdatePayload } from "./interfaces";
+import { BreastfeedingRecord, BreastfeedingSyncDay, Child, ChildUpdate, Diary, DiaryCreate, DiaryUpdate, FoodRecord, FoodRecordCreate, Milestone, SleepRecord, SleepSyncDay, TeethRecord, WeightHeight, Word, WordEntry } from "./interfaces";
 
 // Adresa backendu: při buildu se bere z EXPO_PUBLIC_API_URL (soubor .env v kořeni projektu
 // nebo proměnná prostředí na hostingu), jinak lokální IP pro testování doma.
 export const BASE_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://192.168.31.152:8000').replace(/\/+$/, '');
+
+const REQUEST_TIMEOUT_MS = 90_000;
+
+/** Chyba odpovědi serveru. `status` rozliší „neexistuje“ (404) od výpadku. */
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(`${message} (${status})`);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
 
 // fetch, který ke každému požadavku přidá přihlašovací token Supabase
 // (Authorization: Bearer ...). Backend podle něj ověřuje uživatele.
@@ -18,7 +30,15 @@ const authFetch = async (input: string, init: RequestInit = {}): Promise<Respons
   const token = data.session?.access_token;
   const headers = new Headers(init.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  return fetch(input, { ...init, headers });
+  // Bez limitu by jediný zaseknutý požadavek zablokoval všechny další. Render se po
+  // nečinnosti probouzí až minutu, proto je limit delší.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
 };
 
 // Query parametry pro stav časovače (kojení / spánek)
@@ -30,20 +50,20 @@ const timerQuery = (timer?: { mode: string; start: string } | null) => {
 
 // ============ USER API FUNCTIONS ============
 
-export const ensureUserProfile = async (userId: string, email: string) => {
+export const ensureUserProfile = async (userId: string, email: string, gender?: string) => {
   const response = await authFetch(`${BASE_URL}/profiles`, {
     method: "POST",
     headers: { 
       "Content-Type": "application/json",
       "X-User-Id": userId 
     },
-    body: JSON.stringify({ id: userId, email }),
+    body: JSON.stringify({ id: userId, email, gender }),
   });
 
   if (!response.ok) {
     const errorText = await response.text();
     console.error("Failed to ensure profile", errorText);
-    throw new Error(`Profile sync failed: ${errorText}`); 
+    throw new ApiError(`Profile sync failed: ${errorText}`, response.status);
   }
 
   return await response.json(); 
@@ -56,7 +76,7 @@ export const deleteUserProfile = async (userId: string): Promise<void> => {
       'X-User-Id': userId 
     },
   });
-  if (!response.ok) throw new Error('Nepodařilo se smazat data z backendu');
+  if (!response.ok) throw new ApiError('Nepodařilo se smazat data z backendu', response.status);
 };
 
 // ============ CHILD API FUNCTIONS ============
@@ -65,7 +85,7 @@ export const fetchChildren = async (userId: string): Promise<Child[]> => {
   const response = await authFetch(`${BASE_URL}/children`, {
     headers: { 'X-User-Id': userId },
   });
-  if (!response.ok) throw new Error('Failed to fetch children');
+  if (!response.ok) throw new ApiError('Failed to fetch children', response.status);
   return response.json();
 };
 
@@ -82,7 +102,7 @@ export const createChild = async (childData: any, userId: string): Promise<any> 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     console.error(`[API ERROR] CreateChild:`, errorData);
-    throw new Error('Failed to create child');
+    throw new ApiError('Failed to create child', response.status);
   }
   return response.json();
 };
@@ -110,7 +130,7 @@ export const updateChild = async (childId: string, childData: ChildUpdate, userI
 
   if (!response.ok) {
     const errorMsg = await response.text();
-    throw new Error(`Sync failed: ${errorMsg}`);
+    throw new ApiError(`Sync failed: ${errorMsg}`, response.status);
   }
   return response.json();
 };
@@ -120,7 +140,7 @@ export const deleteChild = async (childId: string, userId: string): Promise<void
     method: 'DELETE',
     headers: { 'X-User-Id': userId },
   });
-  if (!response.ok) throw new Error('Failed to delete child');
+  if (!response.ok) throw new ApiError('Failed to delete child', response.status);
 };
 
 // ============ MILESTONE API FUNCTIONS ============
@@ -136,7 +156,7 @@ export const createMilestone = async (
     headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
     body: JSON.stringify(milestoneData),
   });
-  if (!response.ok) throw new Error('Failed to create milestone');
+  if (!response.ok) throw new ApiError('Failed to create milestone', response.status);
   return response.json() as Promise<Milestone>;
 };
 
@@ -152,35 +172,8 @@ export const updateMilestone = async (
     headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
     body: JSON.stringify(milestoneData),
   });
-  if (!response.ok) throw new Error('Failed to update milestone');
+  if (!response.ok) throw new ApiError('Failed to update milestone', response.status);
   return response.json() as Promise<Milestone>;
-};
-
-export const syncMilestones = async (childId: string, milestones: Milestone[], userId: string): Promise<Milestone[]> => {
-  const syncedMilestones = [...milestones];
-  for (let i = 0; i < syncedMilestones.length; i++) {
-    const mil = syncedMilestones[i];
-    try {
-      const isLocal = mil.id.toString().startsWith("local-");
-      if (isLocal) {
-        // Nový milník z offline režimu
-        syncedMilestones[i] = await createMilestone(childId, mil, userId);
-      } else {
-        // Pokus o update existujícího
-        try {
-          await updateMilestone(childId, mil.id.toString(), mil, userId);
-        } catch (err: any) {
-          // Pokud na serveru zmizel, znovu ho vytvoříme
-          if (err.message.includes("404")) {
-            syncedMilestones[i] = await createMilestone(childId, mil, userId);
-          } else throw err;
-        }
-      }
-    } catch (err) {
-      console.error(`[SYNC-MILESTONE] Chyba u ${mil.id}:`, err);
-    }
-  }
-  return syncedMilestones;
 };
 
 // Smazání milníku
@@ -189,7 +182,7 @@ export const deleteMilestone = async (childId: string, milestoneId: string, user
     method: 'DELETE',
     headers: { 'X-User-Id': userId }
   });
-  if (!response.ok) throw new Error('Failed to delete milestone');
+  if (!response.ok) throw new ApiError('Failed to delete milestone', response.status);
   return response;
 };
 
@@ -211,7 +204,7 @@ export const syncWeightHeights = async (childId: string, records: WeightHeight[]
     body: JSON.stringify(payload),
   });
 
-  if (!response.ok) throw new Error('Sync WH failed');
+  if (!response.ok) throw new ApiError('Sync WH failed', response.status);
   return response.json();
 };
 
@@ -240,7 +233,7 @@ export const updateBreastfeedingDay = async (
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Chyba při synchronizaci dne kojení');
+    throw new ApiError(errorData.detail || 'Chyba při synchronizaci dne kojení', response.status);
   }
   
   // Vrací objekt s klíči { records, currentModeFeed }
@@ -251,7 +244,7 @@ export const fetchBreastfeedingStats = async (childId: string, userId: string): 
   const response = await authFetch(`${BASE_URL}/children/${childId}/breastfeeding/stats`, {
     headers: { 'X-User-Id': userId }
   });
-  if (!response.ok) throw new Error('Nepodařilo se načíst statistiky kojení');
+  if (!response.ok) throw new ApiError('Nepodařilo se načíst statistiky kojení', response.status);
   return response.json();
 };
 
@@ -279,7 +272,7 @@ export const updateSleepDay = async (
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Chyba při synchronizaci dne spánku');
+    throw new ApiError(errorData.detail || 'Chyba při synchronizaci dne spánku', response.status);
   }
   
   return response.json();
@@ -290,7 +283,7 @@ export const fetchSleepStats = async (childId: string, userId: string): Promise<
   const response = await authFetch(`${BASE_URL}/children/${childId}/sleep/stats`, {
     headers: { 'X-User-Id': userId }
   });
-  if (!response.ok) throw new Error('Failed to fetch sleep stats');
+  if (!response.ok) throw new ApiError('Failed to fetch sleep stats', response.status);
   return response.json();
 };
 
@@ -302,7 +295,7 @@ export const createWord = async (childId: string, data: { name: string; entries:
     headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
     body: JSON.stringify(data),
   });
-  if (!response.ok) throw new Error('Failed to create word');
+  if (!response.ok) throw new ApiError('Failed to create word', response.status);
   return response.json();
 };
 
@@ -319,48 +312,10 @@ export const updateWord = async (
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to update word (Status: ${response.status})`);
+    throw new ApiError('Failed to update word', response.status);
   }
   
   return response.json();
-};
-
-// SYNCHRONIZACE (Offline-first logika)
-export const syncWords = async (childId: string, words: Word[], userId: string): Promise<Word[]> => {
-  const syncedWords = [...words];
-  for (let i = 0; i < syncedWords.length; i++) {
-    const word = syncedWords[i];
-    
-    // Příprava dat pro backend (očištění od systémových polí)
-    const payload: WordUpdatePayload = {
-      name: word.name,
-      entries: word.entries.map(({ id, ...rest }) => ({
-        ...rest,
-        note: rest.note || "" 
-      }))
-    };
-
-    try {
-      const isLocal = word.id.toString().startsWith("local-");
-      if (isLocal) {
-        syncedWords[i] = await createWord(childId, payload, userId);
-      } else {
-        try {
-          syncedWords[i] = await updateWord(childId, word.id.toString(), payload, userId);
-        } catch (err: any) {
-          if (err.message.includes("404")) {
-            console.log(`[SYNC-WORD] Slovo ${word.name} na serveru neexistuje, vytvářím znovu...`);
-            syncedWords[i] = await createWord(childId, payload, userId);
-          } else {
-            throw err;
-          }
-        }
-      }
-    } catch (err) {
-      console.error(`[SYNC-WORD] Chyba u slova ${word.name}:`, err);
-    }
-  }
-  return syncedWords;
 };
 
 export const deleteWord = async (childId: string, wordId: string, userId: string): Promise<void> => {
@@ -368,7 +323,7 @@ export const deleteWord = async (childId: string, wordId: string, userId: string
     method: 'DELETE',
     headers: { 'X-User-Id': userId }
   });
-  if (!response.ok) throw new Error('Failed to delete word');
+  if (!response.ok) throw new ApiError('Failed to delete word', response.status);
 };
 
 // ============ TEETH API FUNCTIONS ============
@@ -391,7 +346,7 @@ export const syncTeethRecords = async (
     }))),
   });
 
-  if (!response.ok) throw new Error('Teeth sync failed');
+  if (!response.ok) throw new ApiError('Teeth sync failed', response.status);
   return response.json();
 };
 
@@ -411,7 +366,7 @@ export const syncFoodRecords = async (
     body: JSON.stringify(foodRecords),
   });
 
-  if (!response.ok) throw new Error('Failed to sync food records');
+  if (!response.ok) throw new ApiError('Failed to sync food records', response.status);
   return response.json();
 };
 
@@ -428,7 +383,7 @@ export const deleteFoodRecord = async (
       headers: { 'X-User-Id': userId }
     }
   );
-  if (!response.ok) throw new Error('Failed to delete food record');
+  if (!response.ok) throw new ApiError('Failed to delete food record', response.status);
 };
 
 // ============ DIARY API FUNCTIONS ============
@@ -449,7 +404,7 @@ export const createDiaryEntry = async (
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Failed to create diary entry');
+    throw new ApiError(errorData.detail || 'Failed to create diary entry', response.status);
   }
 
   return response.json();
@@ -472,7 +427,7 @@ export const updateDiaryEntry = async (
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Failed to update diary entry');
+    throw new ApiError(errorData.detail || 'Failed to update diary entry', response.status);
   }
 
   return response.json();
@@ -492,6 +447,6 @@ export const deleteDiaryEntry = async (
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Failed to delete diary entry');
+    throw new ApiError(errorData.detail || 'Failed to delete diary entry', response.status);
   }
 };

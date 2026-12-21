@@ -30,50 +30,7 @@ def list_bf(
     verify_child_ownership(session, child_id, x_user_id)
     return cbf.get_bf_for_child(session, child_id, date)
 
-@router.get("/children/{child_id}/breastfeeding/{bf_id}", response_model=BreastfeedingRecordRead)
-def get_bf(
-    child_id: str, 
-    bf_id: str, 
-    session: Session = Depends(get_session), 
-    x_user_id: str = Depends(get_current_user_id)
-):
-    verify_child_ownership(session, child_id, x_user_id)
-    bf = cbf.get_bf_record(session, bf_id)
-    if not bf or bf.child_id != child_id:
-        raise HTTPException(status_code=404, detail="Breastfeeding record not found")
-    return bf
-
-@router.put("/children/{child_id}/breastfeeding/day/{date}", response_model=BreastfeedingSyncResponse)
-def update_bf_day(
-    child_id: str, 
-    date: str, 
-    bf_data: List[BreastfeedingRecordCreate],
-    clear_timer: bool = Query(False), 
-    timer_mode: Optional[str] = Query(None),
-    timer_start: Optional[str] = Query(None),
-    session: Session = Depends(get_session),
-    x_user_id: str = Depends(get_current_user_id)
-):
-    """Synchronizuje záznamy pro celý den a vrací je spolu s novým stavem časovače."""
-    verify_child_ownership(session, child_id, x_user_id)
-    
-    explicit_timer = parse_timer(timer_mode, timer_start, ("start", "stop"))
-    if clear_timer or explicit_timer is not None:
-        # Frontend poslal přesný stav časovače (start v UTC), nebo si vyžádal jeho smazání
-        records, current_mode = cbf.sync_bf_day(
-            session, child_id, date, bf_data, explicit_mode=explicit_timer, has_explicit_mode=True
-        )
-    else:
-        # Starší klienti: backend dopočítá časovač z posledního záznamu dne
-        records, current_mode = cbf.sync_bf_day(
-            session, child_id, date, bf_data, has_explicit_mode=False
-        )
-    
-    return {
-        "records": records,
-        "currentModeFeed": current_mode
-    }
-
+# Musí být před /breastfeeding/{bf_id}, jinak by se „stats“ bralo jako ID záznamu.
 @router.get("/children/{child_id}/breastfeeding/stats", response_model=List[BreastfeedingDaySummary])
 def get_bf_stats(
     child_id: str, 
@@ -120,6 +77,50 @@ def get_bf_stats(
                 active_start_rec = None
 
     return [{"date": d, "total_minutes": m} for d, m in sorted(stats.items())]
+
+@router.get("/children/{child_id}/breastfeeding/{bf_id}", response_model=BreastfeedingRecordRead)
+def get_bf(
+    child_id: str, 
+    bf_id: str, 
+    session: Session = Depends(get_session), 
+    x_user_id: str = Depends(get_current_user_id)
+):
+    verify_child_ownership(session, child_id, x_user_id)
+    bf = cbf.get_bf_record(session, bf_id)
+    if not bf or bf.child_id != child_id:
+        raise HTTPException(status_code=404, detail="Breastfeeding record not found")
+    return bf
+
+@router.put("/children/{child_id}/breastfeeding/day/{date}", response_model=BreastfeedingSyncResponse)
+def update_bf_day(
+    child_id: str, 
+    date: str, 
+    bf_data: List[BreastfeedingRecordCreate],
+    clear_timer: bool = Query(False), 
+    timer_mode: Optional[str] = Query(None),
+    timer_start: Optional[str] = Query(None),
+    session: Session = Depends(get_session),
+    x_user_id: str = Depends(get_current_user_id)
+):
+    """Synchronizuje záznamy pro celý den a vrací je spolu s novým stavem časovače."""
+    verify_child_ownership(session, child_id, x_user_id)
+    
+    explicit_timer = parse_timer(timer_mode, timer_start, ("start", "stop"))
+    if clear_timer or explicit_timer is not None:
+        # Frontend poslal přesný stav časovače (start v UTC), nebo si vyžádal jeho smazání
+        records, current_mode = cbf.sync_bf_day(
+            session, child_id, date, bf_data, explicit_mode=explicit_timer, has_explicit_mode=True
+        )
+    else:
+        # Časovač v požadavku není – zůstane beze změny
+        records, current_mode = cbf.sync_bf_day(
+            session, child_id, date, bf_data, has_explicit_mode=False
+        )
+    
+    return {
+        "records": records,
+        "currentModeFeed": current_mode
+    }
 
 @router.delete("/children/{child_id}/breastfeeding/{bf_id}")
 def delete_bf(

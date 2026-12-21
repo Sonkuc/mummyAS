@@ -31,6 +31,11 @@ export default function SpeakingAdd() {
       return;
     }
 
+    if (!finalName) {
+      showAlert("Chybí slovo", "Napiš slovo nebo ho vyber z nabídky.");
+      return;
+    }
+
     // Kontrola duplicity zůstává na frontendu pro rychlou reakci
     if (selectedChild.words?.some(w => w.name.toLowerCase() === finalName.toLowerCase())) {
       showAlert("Info", "Toto slovo už existuje.");

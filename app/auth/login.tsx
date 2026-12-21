@@ -24,7 +24,7 @@ export default function Login() {
 
   const handleLogin = async () => {
     const { error } = await supabase.auth.signInWithPassword({
-      email,
+      email: email.trim(),
       password,
     });
 
@@ -160,6 +160,7 @@ export default function Login() {
               placeholder="E-mail"
               value={email}
               onChangeText={setEmail}
+              keyboardType="email-address"
             />
             <Subtitle>Heslo</Subtitle>
             <MyTextInput

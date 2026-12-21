@@ -255,9 +255,11 @@ export default function Breastfeeding() {
       let label = "";
 
       if (curr.state === "start") {
-        const nextStop = allSorted.slice(i + 1).find(r => r.state === "stop");
-        
-        if (nextStop) {
+        // Konec patří k poslednímu začátku před ním (když se na konec zapomnělo,
+        // dřívější začátek se nepočítá – stejně jako ve statistice)
+        const nextStop = allSorted[i + 1];
+
+        if (nextStop?.state === "stop") {
           const minutes = Math.floor((nextStop.ts - curr.ts) / 60000);
           if (minutes > 0) {
             dayMap[curr.date].totalFeedMinutes += minutes;

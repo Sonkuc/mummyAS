@@ -1,23 +1,19 @@
-from typing import Optional
-from sqlmodel import Session, select
-from ..models import UserProfile
-
 from typing import Optional, Dict, Any
 from sqlmodel import Session
-from ..models import UserProfile
+from ..models import UserProfile, UserProfileCreate
 
 def get_user_profile(session: Session, user_id: str) -> Optional[UserProfile]:
     """Získá profil uživatele podle jeho ID."""
     return session.get(UserProfile, user_id)
 
-def ensure_user_profile(session: Session, profile_data: UserProfile) -> UserProfile:
+def ensure_user_profile(session: Session, profile_data: UserProfileCreate) -> UserProfile:
     """Vytvoří nový profil nebo aktualizuje existující (Upsert logika)."""
     db_profile = session.get(UserProfile, profile_data.id)
     
     if not db_profile:
         # Vytvoření úplně nového profilu
-        session.add(profile_data)
-        db_profile = profile_data
+        db_profile = UserProfile(**profile_data.model_dump(exclude_none=True))
+        session.add(db_profile)
     else:
         # Aktualizace stávajícího (např. emailu při novém přihlášení)
         db_profile.email = profile_data.email

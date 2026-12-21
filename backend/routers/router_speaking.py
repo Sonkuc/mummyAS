@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlmodel import Session
 
 from ..crud import crud_speaking as cspeak
-from ..models import Child, SpeakingRead, SpeakingCreate, SpeakingUpdate
+from ..models import Child, SpeakingRead, SpeakingCreate, SpeakingUpdate, WordEntryCreate
 from ..auth import get_current_user_id
 from ..db import get_session
 
@@ -37,11 +37,11 @@ def create_word(
     verify_child_ownership(session, child_id, x_user_id)
     return cspeak.create_word(session, child_id, speaking_data)
 
-@router.post("/children/{child_id}/words/{word_id}/entries")
+@router.post("/children/{child_id}/words/{word_id}/entries", response_model=SpeakingRead)
 def add_entry(
     child_id: str,
     word_id: str,
-    entry_data: dict, 
+    entry_data: WordEntryCreate,
     session: Session = Depends(get_session),
     x_user_id: str = Depends(get_current_user_id)
 ):

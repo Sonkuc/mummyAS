@@ -68,22 +68,24 @@ def get_sleep_stats(
                 if 0 < diff < 960:
                     daily_results[d]["total_minutes"] += diff
 
-    # 2. Logika nočního spánku (mezi dny)
+    # 2. Noční spánek: poslední záznam dne je usnutí a první záznam
+    #    bezprostředně následujícího dne je probuzení
     for i in range(len(sorted_dates) - 1):
         d_today = sorted_dates[i]
-        d_tomorrow = sorted_dates[i+1]
-        
-        last_sleep_today = next((r for r in reversed(days_map[d_today]) if r.state == "sleep"), None)
-        first_awake_tomorrow = next((r for r in days_map[d_tomorrow] if r.state == "awake"), None)
+        last_today = days_map[d_today][-1]
+        first_tomorrow = days_map[sorted_dates[i+1]][0]
 
-        if last_sleep_today and first_awake_tomorrow:
-            t1 = datetime.datetime.strptime(f"{last_sleep_today.date} {last_sleep_today.time}", "%Y-%m-%d %H:%M")
-            t2 = datetime.datetime.strptime(f"{first_awake_tomorrow.date} {first_awake_tomorrow.time}", "%Y-%m-%d %H:%M")
-            
-            night_diff = int((t2 - t1).total_seconds() // 60)
-            if night_diff > 0:
-                daily_results[d_today]["total_minutes"] += night_diff
-                daily_results[d_today]["night_minutes"] = night_diff
+        if last_today.state != "sleep" or first_tomorrow.state != "awake":
+            continue
+
+        t1 = datetime.datetime.strptime(f"{last_today.date} {last_today.time}", "%Y-%m-%d %H:%M")
+        t2 = datetime.datetime.strptime(f"{first_tomorrow.date} {first_tomorrow.time}", "%Y-%m-%d %H:%M")
+        if (t2.date() - t1.date()).days != 1:
+            continue
+
+        night_diff = int((t2 - t1).total_seconds() // 60)
+        daily_results[d_today]["total_minutes"] += night_diff
+        daily_results[d_today]["night_minutes"] = night_diff
 
     return [{"date": d, **v} for d, v in sorted(daily_results.items())]
 
@@ -122,7 +124,7 @@ def update_sleep_day(
             session, child_id, date, sleep_data, explicit_mode=explicit_timer, has_explicit_mode=True
         )
     else:
-        # Starší klienti: backend dopočítá časovač z posledního záznamu dne
+        # Časovač v požadavku není – zůstane beze změny
         records, current_mode = cs.sync_sleep_day(
             session, child_id, date, sleep_data, has_explicit_mode=False
         )

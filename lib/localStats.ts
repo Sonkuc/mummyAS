@@ -31,17 +31,16 @@ export function computeSleepStats(records: SleepRecord[]) {
     }
   }
 
-  // Noční spánek (poslední usnutí dne -> první probuzení dalšího dne)
+  // Noční spánek: poslední záznam dne je usnutí a první záznam bezprostředně
+  // následujícího dne je probuzení
   for (let i = 0; i < dates.length - 1; i++) {
-    const lastSleep = [...days[dates[i]]].reverse().find(r => r.state === "sleep");
-    const firstAwake = days[dates[i + 1]].find(r => r.state === "awake");
-    if (lastSleep && firstAwake) {
-      const diff = toMinutes(firstAwake.date, firstAwake.time) - toMinutes(lastSleep.date, lastSleep.time);
-      if (diff > 0) {
-        result[dates[i]].total_minutes += diff;
-        result[dates[i]].night_minutes = diff;
-      }
-    }
+    const last = days[dates[i]][days[dates[i]].length - 1];
+    const first = days[dates[i + 1]][0];
+    if (last.state !== "sleep" || first.state !== "awake") continue;
+    if (toMinutes(first.date, "00:00") - toMinutes(last.date, "00:00") !== 1440) continue;
+    const diff = toMinutes(first.date, first.time) - toMinutes(last.date, last.time);
+    result[dates[i]].total_minutes += diff;
+    result[dates[i]].night_minutes = diff;
   }
 
   return dates.map(date => ({ date, ...result[date] }));

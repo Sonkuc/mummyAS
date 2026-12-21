@@ -31,7 +31,7 @@ export default function RootLayout() {
 
 // Vidí na useAuth() a useChild()
 function RootLayoutNav() {
-  const { session, isGuest, isLoading: isAuthLoading } = useAuth(); 
+  const { session, isGuest, isLoading: isAuthLoading, isPasswordRecovery, finishPasswordRecovery } = useAuth();
   const segments = useSegments(); 
   const router = useRouter();
 
@@ -54,6 +54,10 @@ function RootLayoutNav() {
       const isLoggedIn = !!session || isGuest;
       if (!isLoggedIn && !inAuthGroup) {
         router.replace('/auth/login');
+      } else if (session && isPasswordRecovery) {
+        // Odkaz „obnova hesla“ uživatele přihlásí – rovnou ho pošleme nastavit nové heslo
+        finishPasswordRecovery();
+        router.replace('/profile-edit');
       } else if (session && inAuthGroup) {
         // (host ve zkušebním režimu smí na přihlášení/registraci – tím režim opouští)
         router.replace('/home');
@@ -61,7 +65,7 @@ function RootLayoutNav() {
     }, 0);
 
     return () => clearTimeout(timeout);
-  }, [session, isGuest, segments, isAuthLoading, isReady]);
+  }, [session, isGuest, segments, isAuthLoading, isReady, isPasswordRecovery, finishPasswordRecovery, router]);
 
   // Pokud se vše ještě načítá, zobrazíme splash screen (logo)
   if (isAuthLoading || !isReady) {

@@ -64,6 +64,11 @@ export default function WeightHeightAdd() {
         return;
     }
 
+    if (![weight, height, head, foot, clothes].some(v => v.trim())) {
+        showAlert("Chybí údaje", "Vyplň aspoň jednu hodnotu.");
+        return;
+    }
+
     setIsSaving(true);
     try {
         const parseNum = (val: string) => {

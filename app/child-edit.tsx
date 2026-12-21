@@ -14,7 +14,7 @@ import { COLORS } from "@/constants/MyColors";
 import { useChild } from "@/contexts/ChildContext";
 import { File, Paths } from "expo-file-system";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 export default function ChildEdit() {
@@ -32,8 +32,12 @@ export default function ChildEdit() {
   const [birthDate, setBirthDate] = useState<Date | null>(null);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
 
+  // Formulář naplnit jen jednou – načtení dat na pozadí nesmí přepsat rozepsané změny
+  const initializedFor = useRef<string | null>(null);
+
   useEffect(() => {
-    if (currentChild) {
+    if (currentChild && initializedFor.current !== currentChild.id) {
+      initializedFor.current = currentChild.id;
       setName(currentChild.name);
       setSex(currentChild.sex);
       setPhotoUri(currentChild.photo);
@@ -97,8 +101,6 @@ export default function ChildEdit() {
         sex: sex,
         birthDate: formatDateLocal(birthDate),
         photo: finalPhotoUri,
-        currentModeFeed: currentChild.currentModeFeed,
-        currentModeSleep: currentChild.currentModeSleep,
       };
 
       await updateChild(updatedData);
@@ -135,7 +137,6 @@ export default function ChildEdit() {
             <ValidatedDateInput
               value={birthDate ? formatDateLocal(birthDate) : ""}
               onChange={(val) => setBirthDate(val ? new Date(val) : null)}
-              birthISO={currentChild.birthDate}
               allowPastDates={true}
               fallbackOnError="original"
               originalValue={currentChild.birthDate}

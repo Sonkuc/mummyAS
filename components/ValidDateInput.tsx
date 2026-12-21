@@ -2,7 +2,7 @@ import { formatDateLocal } from "@/components/IsoFormatDate";
 import { showAlert } from "@/components/showAlert";
 import React, { useEffect, useState } from "react";
 import { StyleSheet, TextInput } from "react-native";
-import { validateDate } from "./ValidateDate";
+import { isValidDateString, validateDate } from "./ValidateDate";
 
 type Props = {
   value: string;
@@ -48,8 +48,9 @@ export default function ValidatedDateInput({ value, onChange, ...props }: Props)
     setInternal(formatted);
 
     // Kompletní datum má přesně 10 znaků (DD.MM.YYYY)
-    if (formatted.length === 10) {
-      onChange(czechToIso(formatted));
+    const iso = czechToIso(formatted);
+    if (isValidDateString(iso)) {
+      onChange(iso);
     }
   };
 

@@ -10,7 +10,7 @@ import TimeSelector from "@/components/TimeSelector";
 import Title from "@/components/Title";
 import { COLORS } from "@/constants/MyColors";
 import { useChild } from "@/contexts/ChildContext";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import uuid from "react-native-uuid";
@@ -29,7 +29,6 @@ const renumberFeed = (records: BreastfeedingRecord[]): DisplayBreastfeedingRecor
 
 export default function BreastfeedingEdit() {
   const { date } = useLocalSearchParams<{ date: string }>();
-  const router = useRouter();
   const { selectedChildId, selectedChild, updateBreastfeedingDayRecord } = useChild();
 
   const [records, setRecords] = useState<DisplayBreastfeedingRecord[]>([]);
@@ -57,7 +56,7 @@ export default function BreastfeedingEdit() {
       
       isInitialized.current = true;
     }
-  }, [selectedChild?.id, date]);
+  }, [selectedChild?.breastfeedingRecords, date]);
   
   // Úprava času
   const updateTime = (index: number, newTimeValue: string) => {
@@ -117,7 +116,8 @@ export default function BreastfeedingEdit() {
 
   // Uložení změn
   const saveChanges = async () => {
-    if (!selectedChildId || !date) return;
+    // Dokud se den nenačetl, nic neukládat – prázdný seznam by ho na serveru smazal
+    if (!selectedChildId || !date || !isInitialized.current) return;
 
     // Příprava čistých dat
     const bfSyncDay: BreastfeedingSyncDay = records.map((r) => ({
@@ -125,20 +125,17 @@ export default function BreastfeedingEdit() {
       date: date,
       time: normalizeTime(r.time) || r.time,
       state: r.state,
+      note: r.note,
     }));
 
     try {
       // Použití nové metody z kontextu (zajistí lokální update i offline frontu)
       await updateBreastfeedingDayRecord(selectedChildId, date, bfSyncDay);
 
-      if (router.canGoBack()) {
-        router.back();
-      } else {
-        router.replace("/actions/breastfeeding");
-      }
     } catch (error) {
       console.error("Kritická chyba při ukládání kojení:", error);
       showAlert("Chyba", "Nepodařilo se uložit data.");
+      return false;
     }
   };
 

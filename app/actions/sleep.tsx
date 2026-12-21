@@ -200,20 +200,19 @@ export default function Sleep() {
       const today = groups[i];     
       const yesterday = groups[i + 1]; 
 
-      // Poslední záznam včerejška musí být "sleep"
-      const lastSleepYesterday = [...yesterday.records]
-        .sort((a, b) => a.ts - b.ts)
-        .filter(r => r.state === "sleep")
-        .pop();
+      // Skupiny musí být dva po sobě jdoucí dny (mezi nimi může den bez záznamů chybět)
+      const dayAfterYesterday = new Date(`${yesterday.date}T00:00:00`);
+      dayAfterYesterday.setDate(dayAfterYesterday.getDate() + 1);
+      if (formatDateLocal(dayAfterYesterday) !== today.date) continue;
 
-      // První záznam dneška musí být "awake"
-      const firstAwakeToday = [...today.records]
-        .sort((a, b) => a.ts - b.ts)
-        .find(r => r.state === "awake");
+      // Záznamy jsou seřazené od nejnovějšího: poslední záznam včerejška musí být
+      // "sleep" a první záznam dneška "awake"
+      const lastSleepYesterday = yesterday.records[0];
+      const firstAwakeToday = today.records[today.records.length - 1];
 
-      if (lastSleepYesterday && firstAwakeToday) {
+      if (lastSleepYesterday.state === "sleep" && firstAwakeToday.state === "awake") {
         const nightMinutes = Math.floor((firstAwakeToday.ts - lastSleepYesterday.ts) / 60000);
-        
+
         // Pokud interval dává smysl (včerejší spánek < dnešní probuzení)
         if (nightMinutes > 0) {
           // Připočteme spánek ke dni, kdy ZAČAL (včerejšek)
